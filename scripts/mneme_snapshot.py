@@ -1,6 +1,9 @@
-"""Pure-Python reader for Mneme snapshot files (bytes layout v0, diff layout v1).
+"""Pure-Python reader for Mneme snapshot files (bytes layouts v0 and v1, diff
+layouts v1 and v2).
 
-The layouts mirror include/mneme/MnemeSnapshotFormat.hpp at Mneme d0d799d. A
+The layouts mirror include/mneme/MnemeSnapshotFormat.hpp at Mneme 11aecda. The
+v1 bytes and v2 diff layouts (Mneme #187) store an annotation list per blob
+where the older layouts store one metadata record for the whole blob. A
 snapshot is read into a MemoryImage: the device allocations (blobs) keyed by
 their recorded device address, the device globals, and the kernel arguments.
 """
@@ -22,7 +25,8 @@ class Blob:
     addr: int
     actual_size: int
     data: np.ndarray  # uint8, len == recorded size
-    metadata: Tuple  # (builtin, threshold, threshold_kind, norm, tag)
+    # [(offset, extent, (builtin, threshold, threshold_kind, norm, tag))]
+    annotations: List[Tuple[int, int, Tuple]]
 
 
 @dataclass
@@ -41,7 +45,7 @@ class MemoryImage:
 
     def copy(self) -> "MemoryImage":
         return MemoryImage(
-            blobs={a: Blob(b.addr, b.actual_size, b.data.copy(), b.metadata) for a, b in self.blobs.items()},
+            blobs={a: Blob(b.addr, b.actual_size, b.data.copy(), list(b.annotations)) for a, b in self.blobs.items()},
             globals={n: Global(g.name, g.addr, g.data.copy()) for n, g in self.globals.items()},
             args=list(self.args),
         )
@@ -116,6 +120,13 @@ class _Cursor:
         self.pos += tag_len
         return (builtin, threshold, kind, norm, tag)
 
+    def annotations(self) -> List[Tuple[int, int, Tuple]]:
+        return [(self.u64(), self.u64(), self.metadata()) for _ in range(self.u64())]
+
+    def blob_annotations(self, whole_blob: bool, size: int) -> List[Tuple[int, int, Tuple]]:
+        """One metadata for the whole blob (older layouts), or an annotation list."""
+        return [(0, size, self.metadata())] if whole_blob else self.annotations()
+
     def global_header(self) -> Tuple[str, int, int]:
         name = self.string()
         size = self.u64()
@@ -156,7 +167,7 @@ def read_snapshot(path: str, base: Optional[MemoryImage] = None) -> MemoryImage:
     kind, version, pos = _header(buf)
     c = _Cursor(buf, pos)
 
-    if (kind, version) == (KIND_BYTES, 0):
+    if kind == KIND_BYTES and version in (0, 1):
         img = MemoryImage()
         for _ in range(c.u64()):
             name, size, addr = c.global_header()
@@ -164,10 +175,10 @@ def read_snapshot(path: str, base: Optional[MemoryImage] = None) -> MemoryImage:
         for _ in range(c.u64()):
             actual, size, addr = c.blob_header()
             data = c.take(size)
-            img.blobs[addr] = Blob(addr, actual, data, c.metadata())
+            img.blobs[addr] = Blob(addr, actual, data, c.blob_annotations(version == 0, size))
         for _ in range(c.u64()):
             img.args.append(bytes(c.take(c.u64())))
-    elif (kind, version) == (KIND_DIFF, 1):
+    elif kind == KIND_DIFF and version in (1, 2):
         if base is None:
             raise ValueError(f"{path} is a diff snapshot and needs its base prologue")
         img = base.copy()
@@ -189,7 +200,7 @@ def read_snapshot(path: str, base: Optional[MemoryImage] = None) -> MemoryImage:
             blob = img.blobs[addr]
             if blob.actual_size != actual or len(blob.data) != size:
                 raise ValueError(f"{path}: blob {addr:#x} size mismatch")
-            blob.metadata = c.metadata()
+            blob.annotations = c.blob_annotations(version == 1, size)
             c.apply_ranges(blob.data)
     else:
         raise ValueError(f"{path}: unsupported snapshot kind {kind} version {version}")
@@ -215,7 +226,7 @@ def load_image(path: str) -> MemoryImage:
         for k in z.files:
             if k.startswith("blob_"):
                 a = int(k[5:], 16)
-                img.blobs[a] = Blob(a, 0, z[k].copy(), ())
+                img.blobs[a] = Blob(a, 0, z[k].copy(), [])
             elif k.startswith("global_"):
                 n = k[len("global_"):]
                 img.globals[n] = Global(n, int(z["gaddr_" + n][0]), z[k].copy())

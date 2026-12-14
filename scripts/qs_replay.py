@@ -9,6 +9,9 @@ Uses only Mneme's public Python pieces plus existing native exports:
     launches once.
   * hipMemcpy (ctypes on libamdhip64): reads every recorded blob back to the host,
     since Mneme's Python API has no way to read device memory after a launch.
+  * hipModuleGetGlobal: finds each recorded device global in the loaded module
+    (DeviceModule wraps the raw hipModule_t) to read it back. Like Mneme's replay,
+    a global the module does not have is skipped with a warning.
 
 Each repeat writes <out>/run<i>.npz with the post-launch image (same layout as the
 recorded snapshots, see mneme_snapshot.save_image). The optimized IR goes to
@@ -30,7 +33,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from mneme_snapshot import MemoryImage, Blob, read_snapshot, save_image  # noqa: E402
+from mneme_snapshot import MemoryImage, Blob, Global, read_snapshot, save_image  # noqa: E402
 
 from mneme.device import DeviceModule  # noqa: E402
 from mneme.proteus import jit  # noqa: E402
@@ -40,15 +43,22 @@ HIP_MEMCPY_DEVICE_TO_HOST = 2
 
 
 def _hip():
-    hip = ctypes.CDLL("libamdhip64.so.6", mode=ctypes.RTLD_GLOBAL)
+    # Use the HIP runtime that Mneme's native library already loaded, whatever its
+    # soname (libamdhip64.so.6, .so.7, ...), so both talk to the same runtime.
+    with open("/proc/self/maps") as maps:
+        loaded = [line.split()[-1] for line in maps if "/libamdhip64.so" in line]
+    hip = ctypes.CDLL(loaded[0] if loaded else "libamdhip64.so", mode=ctypes.RTLD_GLOBAL)
     hip.hipMemcpy.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
     hip.hipMemcpy.restype = ctypes.c_int
     hip.hipDeviceSynchronize.restype = ctypes.c_int
+    hip.hipModuleGetGlobal.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_size_t),
+                                       ctypes.c_void_p, ctypes.c_char_p]
+    hip.hipModuleGetGlobal.restype = ctypes.c_int
     return hip
 
 
-def read_device_image(hip, layout: MemoryImage) -> MemoryImage:
-    """Copy every blob of the recorded layout off the device."""
+def read_device_image(hip, layout: MemoryImage, module: DeviceModule) -> MemoryImage:
+    """Copy every blob and device global of the recorded layout off the device."""
     err = hip.hipDeviceSynchronize()
     if err:
         raise RuntimeError(f"hipDeviceSynchronize failed: {err}")
@@ -58,12 +68,22 @@ def read_device_image(hip, layout: MemoryImage) -> MemoryImage:
         err = hip.hipMemcpy(host.ctypes.data, addr, len(host), HIP_MEMCPY_DEVICE_TO_HOST)
         if err:
             raise RuntimeError(f"hipMemcpy D2H of blob {addr:#x} ({len(host)} B) failed: {err}")
-        out.blobs[addr] = Blob(addr, blob.actual_size, host, blob.metadata)
-    if layout.globals:
-        raise NotImplementedError(
-            "the recording has device globals; reading them back needs the loaded "
-            "module's global addresses, which this script does not resolve"
-        )
+        out.blobs[addr] = Blob(addr, blob.actual_size, host, blob.annotations)
+    for name, g in layout.globals.items():
+        addr, size = ctypes.c_void_p(), ctypes.c_size_t()
+        # The DeviceModule passes its hipModule_t handle (ObjectRef._as_parameter_).
+        err = hip.hipModuleGetGlobal(ctypes.byref(addr), ctypes.byref(size), module, name.encode())
+        if err:
+            print(f"[qs_replay] warning: skipping global {name}, not found in the replay module "
+                  f"(hipModuleGetGlobal error {err})", file=sys.stderr, flush=True)
+            continue
+        if size.value != len(g.data):
+            raise RuntimeError(f"global {name}: recorded size {len(g.data)}, module size {size.value}")
+        host = np.empty(size.value, dtype=np.uint8)
+        err = hip.hipMemcpy(host.ctypes.data, addr.value, len(host), HIP_MEMCPY_DEVICE_TO_HOST)
+        if err:
+            raise RuntimeError(f"hipMemcpy D2H of global {name} ({len(host)} B) failed: {err}")
+        out.globals[name] = Global(name, addr.value, host)
     return out
 
 
@@ -106,7 +126,7 @@ def main():
             fn = dm.get_function(kd.kernel_name)
             for i in range(a.repeats):
                 fn.profile(kd.grid_dim, kd.block_dim, ex.prologue._state, ex.epilogue._state, kd.shared_mem, 1)
-                save_image(str(out / f"run{i}.npz"), read_device_image(hip, layout))
+                save_image(str(out / f"run{i}.npz"), read_device_image(hip, layout, dm))
                 print(f"[qs_replay] run {i}: image saved to {out / f'run{i}.npz'}", flush=True)
 
 

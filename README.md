@@ -32,7 +32,7 @@ You can do this from any directory.
 
 | Repository | Branch | Commit at the date of this README |
 |---|---|---|
-| [LLNL/Mneme](https://github.com/LLNL/Mneme) | `develop` | 6dfd0bb (#243, pass-plugin registration) |
+| [LLNL/Mneme](https://github.com/LLNL/Mneme) | `develop` | Tested at 11aecda: `skip-missing-replay-globals`, which is develop bef62af plus one commit |
 | [LLNL/Quicksilver](https://github.com/LLNL/Quicksilver) | `master` | eb68bb8 (unmodified) |
 | [ZwFink/fpdemote](https://github.com/ZwFink/fpdemote) | `main` | ec1ae16 |
 
@@ -77,6 +77,7 @@ Then run `setup.sh` in the new location.
    - It JIT-compiles the IR of the recording with the pipeline `demote-fp,default<O3>`.
    - It launches the kernel one time.
    - It saves the device memory after the launch to `replay/run0.npz`.
+     This includes every buffer of the recording and every device global of the recording.
 
    The `replay/` directory also holds the demoted IR, `kernel.opt.ll`.
 3. **Compare.**
@@ -111,6 +112,26 @@ error = ||flux_replay - flux_recorded||_2 / ||flux_recorded||_2
 
 This number is a simple summary of the difference.
 
+### Snapshot format and other applications
+
+`scripts/mneme_snapshot.py` reads all the snapshot layouts that Mneme writes:
+
+- Bytes v0 and diff v1, from Mneme before #187.
+- Bytes v1 and diff v2, from Mneme #187 (subregion annotations) and later.
+  In these layouts, each buffer has a list of annotations instead of one metadata record.
+
+To read a recording that Mneme #187 or later wrote, you need this version of the scripts.
+
+`qs_replay.py` contains nothing specific to QS.
+It replays any recording of one kernel.
+Only `qs_compare.py` and `layout/` are specific to QS.
+The script reads the device globals of the recording back by name, from the module that it loaded for the replay.
+A global can be absent from that module, for example because the replay build removed it as unused.
+In that case, the script prints a warning, skips the global, and saves the image anyway.
+Mneme does the same when it loads the globals for a replay.
+That Mneme behavior requires the Mneme branch `skip-missing-replay-globals`.
+Without this branch, Mneme stops with an error.
+
 ## Mneme Python API gaps
 
 Mneme works but doesn't play perfectly with this replay pattern out of the box.
@@ -119,7 +140,10 @@ but hopefully what we have here is enough to get off the ground.
 
 - The API cannot read device memory after a launch.
   Thus, the script copies each buffer of the recording back with `hipMemcpy`.
-  It calls `hipMemcpy` through `ctypes` on `libamdhip64`.
+  It calls `hipMemcpy` through `ctypes` on `libamdhip64`, which is the HIP library that Mneme loaded.
+- The API does not give the device addresses of the globals in the replay module.
+  Thus, the script gets the address of each global with `hipModuleGetGlobal`.
+  It passes the `hipModule_t` handle that `DeviceModule` wraps.
 - `MemStateRef` is opaque.
   `MemBufferRef` does not give access to its bytes.
 - The API has no single public call that builds and launches a recording with a custom pipeline.
