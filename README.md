@@ -132,6 +132,25 @@ Mneme does the same when it loads the globals for a replay.
 That Mneme behavior requires the Mneme branch `skip-missing-replay-globals`.
 Without this branch, Mneme stops with an error.
 
+### Test with device globals
+
+`tests/globals/` tests `qs_replay.py` on a recording that has device globals.
+QS itself has no device globals, but the recordings of other applications, such as IMP, do have them.
+`globals.hip` is a small kernel with these globals:
+
+- a `__device__` counter that the kernel writes, so the replay must read it back;
+- a `__constant__` array of 32 bytes that the kernel reads;
+- a `__device__` global that no kernel uses.
+  Mneme records this global, but it is not in the replay module (like `python_warning_printed` in IMP).
+
+The kernel also has a device buffer argument.
+`tests/globals/run.sh` builds the program with the same flags as QS, records it, replays it with `default<O3>`, and runs `check.py`.
+This check makes sure that the snapshots are bytes v1 and diff v2.
+It also makes sure that the replay reads back the two globals that the kernel uses, and that it skips the unused global with a warning.
+Finally, it makes sure that the buffer matches the recording.
+The script prints `PASS` or `FAIL`.
+It needs a GPU and the build from `setup.sh`, and it writes to `tests/globals/out/`.
+
 ## Mneme Python API gaps
 
 Mneme works but doesn't play perfectly with this replay pattern out of the box.
@@ -160,6 +179,7 @@ but hopefully what we have here is enough to get off the ground.
 | `scripts/qs_replay.py` | Replays one instance from the recording with a pipeline and pass plugins. Saves the memory after the launch. |
 | `scripts/qs_compare.py` | Finds the scalar flux in the memory images and prints its relative L2 error. |
 | `scripts/mneme_snapshot.py` | A reader for Mneme snapshot files, in pure Python. Both scripts use it. |
+| `tests/globals/` | A test of `qs_replay.py` on a recording with device globals (`run.sh`, `globals.hip`, `check.py`). |
 | `layout/layout.cc` | Prints the QS struct offsets that `qs_compare.py` uses, as `layout.json`. |
 
 The scripts generate these items: `src/`, `venv/`, `build/`, `install/`, `qs/`, `run-rec/`, `replay/`, `compare.txt`, and the logs.
