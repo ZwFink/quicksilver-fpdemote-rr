@@ -32,7 +32,7 @@ You can do this from any directory.
 
 | Repository | Branch | Commit at the date of this README |
 |---|---|---|
-| [LLNL/Mneme](https://github.com/LLNL/Mneme) | `develop` | Tested at 11aecda: `skip-missing-replay-globals`, which is develop bef62af plus one commit |
+| [LLNL/Mneme](https://github.com/LLNL/Mneme) | `skip-missing-replay-globals` | Tested at a8f98ef (develop bc277b41 plus the two skip commits). Pinned until the skip is merged into develop; then switch back to `develop`. |
 | [LLNL/Quicksilver](https://github.com/LLNL/Quicksilver) | `master` | eb68bb8 (unmodified) |
 | [ZwFink/fpdemote](https://github.com/ZwFink/fpdemote) | `main` | ec1ae16 |
 
