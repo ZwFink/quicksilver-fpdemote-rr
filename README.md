@@ -32,7 +32,7 @@ You can do this from any directory.
 
 | Repository | Branch | Commit at the date of this README |
 |---|---|---|
-| [LLNL/Mneme](https://github.com/LLNL/Mneme) | `develop` | 6dfd0bb (#243, pass-plugin registration) |
+| [LLNL/Mneme](https://github.com/LLNL/Mneme) | `skip-missing-replay-globals` | a8f98ef |
 | [LLNL/Quicksilver](https://github.com/LLNL/Quicksilver) | `master` | eb68bb8 (unmodified) |
 | [ZwFink/fpdemote](https://github.com/ZwFink/fpdemote) | `main` | ec1ae16 |
 
@@ -52,12 +52,7 @@ Then it builds these items:
   The comparison uses these offsets to find the scalar flux in device memory.
 
 You can run `setup.sh` again at any time.
-It does not clone a repository again if the clone is already in `src/`.
-It does not create the venv again if the venv exists.
-It builds all other items again.
-
-To get new commits, do `git pull` in each `src/*` directory.
-Then run `setup.sh` again.
+It updates each clone in `src/` to the latest commit of its branch and builds everything again.
 
 Do not move this directory after the build.
 The venv and the run paths of the libraries are absolute.
@@ -77,6 +72,7 @@ Then run `setup.sh` in the new location.
    - It JIT-compiles the IR of the recording with the pipeline `demote-fp,default<O3>`.
    - It launches the kernel one time.
    - It saves the device memory after the launch to `replay/run0.npz`.
+     This includes every buffer of the recording and every device global of the recording.
 
    The `replay/` directory also holds the demoted IR, `kernel.opt.ll`.
 3. **Compare.**
@@ -111,6 +107,14 @@ error = ||flux_replay - flux_recorded||_2 / ||flux_recorded||_2
 
 This number is a simple summary of the difference.
 
+### Other applications
+
+`qs_replay.py` works for a recording of any one kernel; only `qs_compare.py` and `layout/` are specific to QS.
+If a recorded device global is not in the replay module (for example, IMP's `python_warning_printed`), the replay prints a warning and skips it.
+
+`tests/globals/run.sh` checks this on a small kernel with device globals and prints `PASS` or `FAIL`.
+It needs a GPU and the build from `setup.sh`.
+
 ## Mneme Python API gaps
 
 Mneme works but doesn't play perfectly with this replay pattern out of the box.
@@ -119,7 +123,10 @@ but hopefully what we have here is enough to get off the ground.
 
 - The API cannot read device memory after a launch.
   Thus, the script copies each buffer of the recording back with `hipMemcpy`.
-  It calls `hipMemcpy` through `ctypes` on `libamdhip64`.
+  It calls `hipMemcpy` through `ctypes` on `libamdhip64`, which is the HIP library that Mneme loaded.
+- The API does not give the device addresses of the globals in the replay module.
+  Thus, the script gets the address of each global with `hipModuleGetGlobal`.
+  It passes the `hipModule_t` handle that `DeviceModule` wraps.
 - `MemStateRef` is opaque.
   `MemBufferRef` does not give access to its bytes.
 - The API has no single public call that builds and launches a recording with a custom pipeline.
@@ -136,6 +143,7 @@ but hopefully what we have here is enough to get off the ground.
 | `scripts/qs_replay.py` | Replays one instance from the recording with a pipeline and pass plugins. Saves the memory after the launch. |
 | `scripts/qs_compare.py` | Finds the scalar flux in the memory images and prints its relative L2 error. |
 | `scripts/mneme_snapshot.py` | A reader for Mneme snapshot files, in pure Python. Both scripts use it. |
+| `tests/globals/` | A test of `qs_replay.py` on a recording with device globals (`run.sh`, `globals.hip`, `check.py`). |
 | `layout/layout.cc` | Prints the QS struct offsets that `qs_compare.py` uses, as `layout.json`. |
 
 The scripts generate these items: `src/`, `venv/`, `build/`, `install/`, `qs/`, `run-rec/`, `replay/`, `compare.txt`, and the logs.
