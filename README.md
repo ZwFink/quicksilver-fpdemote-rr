@@ -32,7 +32,7 @@ You can do this from any directory.
 
 | Repository | Branch | Commit at the date of this README |
 |---|---|---|
-| [LLNL/Mneme](https://github.com/LLNL/Mneme) | `skip-missing-replay-globals` | Tested at a8f98ef (develop bc277b41 plus the two skip commits). Pinned until the skip is merged into develop; then switch back to `develop`. |
+| [LLNL/Mneme](https://github.com/LLNL/Mneme) | `skip-missing-replay-globals` | a8f98ef |
 | [LLNL/Quicksilver](https://github.com/LLNL/Quicksilver) | `master` | eb68bb8 (unmodified) |
 | [ZwFink/fpdemote](https://github.com/ZwFink/fpdemote) | `main` | ec1ae16 |
 
@@ -52,12 +52,7 @@ Then it builds these items:
   The comparison uses these offsets to find the scalar flux in device memory.
 
 You can run `setup.sh` again at any time.
-It does not clone a repository again if the clone is already in `src/`.
-It does not create the venv again if the venv exists.
-It builds all other items again.
-
-To get new commits, do `git pull` in each `src/*` directory.
-Then run `setup.sh` again.
+It updates each clone in `src/` to the latest commit of its branch and builds everything again.
 
 Do not move this directory after the build.
 The venv and the run paths of the libraries are absolute.
@@ -112,44 +107,13 @@ error = ||flux_replay - flux_recorded||_2 / ||flux_recorded||_2
 
 This number is a simple summary of the difference.
 
-### Snapshot format and other applications
+### Other applications
 
-`scripts/mneme_snapshot.py` reads all the snapshot layouts that Mneme writes:
+`qs_replay.py` works for a recording of any one kernel; only `qs_compare.py` and `layout/` are specific to QS.
+If a recorded device global is not in the replay module (for example, IMP's `python_warning_printed`), the replay prints a warning and skips it.
 
-- Bytes v0 and diff v1, from Mneme before #187.
-- Bytes v1 and diff v2, from Mneme #187 (subregion annotations) and later.
-  In these layouts, each buffer has a list of annotations instead of one metadata record.
-
-To read a recording that Mneme #187 or later wrote, you need this version of the scripts.
-
-`qs_replay.py` contains nothing specific to QS.
-It replays any recording of one kernel.
-Only `qs_compare.py` and `layout/` are specific to QS.
-The script reads the device globals of the recording back by name, from the module that it loaded for the replay.
-A global can be absent from that module, for example because the replay build removed it as unused.
-In that case, the script prints a warning, skips the global, and saves the image anyway.
-Mneme does the same when it loads the globals for a replay.
-That Mneme behavior requires the Mneme branch `skip-missing-replay-globals`.
-Without this branch, Mneme stops with an error.
-
-### Test with device globals
-
-`tests/globals/` tests `qs_replay.py` on a recording that has device globals.
-QS itself has no device globals, but the recordings of other applications, such as IMP, do have them.
-`globals.hip` is a small kernel with these globals:
-
-- a `__device__` counter that the kernel writes, so the replay must read it back;
-- a `__constant__` array of 32 bytes that the kernel reads;
-- a `__device__` global that no kernel uses.
-  Mneme records this global, but it is not in the replay module (like `python_warning_printed` in IMP).
-
-The kernel also has a device buffer argument.
-`tests/globals/run.sh` builds the program with the same flags as QS, records it, replays it with `default<O3>`, and runs `check.py`.
-This check makes sure that the snapshots are bytes v1 and diff v2.
-It also makes sure that the replay reads back the two globals that the kernel uses, and that it skips the unused global with a warning.
-Finally, it makes sure that the buffer matches the recording.
-The script prints `PASS` or `FAIL`.
-It needs a GPU and the build from `setup.sh`, and it writes to `tests/globals/out/`.
+`tests/globals/run.sh` checks this on a small kernel with device globals and prints `PASS` or `FAIL`.
+It needs a GPU and the build from `setup.sh`.
 
 ## Mneme Python API gaps
 
