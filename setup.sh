@@ -1,7 +1,5 @@
 #!/bin/bash
-# Clones Mneme (skip-missing-replay-globals), Quicksilver (master) and fpdemote (main), creates the Python venv,
-# and builds the DemoteFP plugin, Mneme (with the Proteus it fetches), Quicksilver, and the
-# layout probe. Takes about 20 minutes.
+# Build DemoteFP, Mneme with its pinned Proteus, and annotated Quicksilver.
 set -eo pipefail
 W=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$W/env.sh"
@@ -35,5 +33,4 @@ cmake --build "$W/build/fpdemote" -j16
 
 "$W/build-mneme.sh"
 "$W/build-qs.sh"
-"$W/layout/build.sh"
 echo "setup done"

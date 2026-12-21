@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds tests/globals/globals.hip like Quicksilver (see build-qs.sh), records its kernel,
-# replays it with scripts/qs_replay.py (pipeline default<O3>), and checks the result with
-# check.py. Needs a GPU and the build from setup.sh. Writes everything to tests/globals/out/.
+# replays it with scripts/qs_replay.py (pipeline default<O3>), and verifies the buffers and
+# available globals against the recorded epilogue. Needs a GPU and the build from setup.sh. Writes everything to tests/globals/out/.
 # Set QS_REPLAY to run another version of the replay script.
 set -eo pipefail
 T=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -23,9 +23,9 @@ $LLVM/bin/clang++ -O3 -fgpu-rdc --hip-link --offload-arch=$GPU_ARCH \
 
 (cd "$OUT/rec" && mneme record -rdb db -mr 1 -- ../globals > rec.log 2>&1)
 DB=$(ls "$OUT"/rec/db/*.json)
-python "$QS_REPLAY" --record-db "$DB" --out "$OUT/replay" --pipeline 'default<O3>' > "$OUT/replay.log" 2>&1 || {
+python "$QS_REPLAY" --record-db "$DB" --out "$OUT/replay" --verify --pipeline 'default<O3>' > "$OUT/replay.log" 2>&1 || {
   tail -5 "$OUT/replay.log"
   echo "FAIL: replay failed (log: $OUT/replay.log)"
   exit 1
 }
-python "$T/check.py" --record-db "$DB" --image "$OUT/replay/run0.npz" --replay-log "$OUT/replay.log"
+grep -Fx PASS "$OUT/replay.log"
