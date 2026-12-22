@@ -32,8 +32,8 @@ You can do this from any directory.
 
 | Repository | Branch | Commit at the date of this README |
 |---|---|---|
-| [LLNL/Mneme](https://github.com/LLNL/Mneme) | `skip-missing-replay-globals` | a8f98ef |
-| [LLNL/Quicksilver](https://github.com/LLNL/Quicksilver) | `master` | eb68bb8 (unmodified) |
+| [LLNL/Mneme](https://github.com/LLNL/Mneme) | `develop` | f9ccd69c |
+| [LLNL/Quicksilver](https://github.com/LLNL/Quicksilver) | `master` | eb68bb8 (annotated at build time) |
 | [ZwFink/fpdemote](https://github.com/ZwFink/fpdemote) | `main` | ec1ae16 |
 
 Then `setup.sh` creates a Python venv (`numpy`, `PyYAML`, `optuna`, `scipy`) in `venv/`.
@@ -47,12 +47,12 @@ Then it builds these items:
 - Quicksilver, into `qs/qs`.
   `build-qs.sh` builds Quicksilver for HIP, without MPI, and with `-fgpu-rdc`.
   It compiles Quicksilver with the Proteus pass and links it with Proteus and Mneme.
-- `layout/layout.json`.
-  This file holds the struct offsets of the QS types.
-  The comparison uses these offsets to find the scalar flux in device memory.
+  It applies `scalar-flux.patch` to a build copy of `Tallies.cc` in `qs/`.
+  The checkout in `src/quicksilver/` stays clean.
 
-You can run `setup.sh` again at any time.
-It updates each clone in `src/` to the latest commit of its branch and builds everything again.
+Running `setup.sh` again updates each clone to the latest commit of its branch and rebuilds the demo.
+Create a new recording with the annotated executable.
+Older recordings lack the scalar-flux names.
 
 Do not move this directory after the build.
 The venv and the run paths of the libraries are absolute.
@@ -64,20 +64,48 @@ Then run `setup.sh` in the new location.
 1. **Record.**
    `run-all.sh` runs `mneme record -rdb db -mr 1 -- ../qs/qs -n 20000 -X 8 -Y 8 -Z 8 -x 8 -y 8 -z 8 -N 1` in `run-rec/`.
    This command records the first `CycleTrackingKernel` launch of cycle 0 (grid 16, block 128, 2000 particles), in FP64.
-2. **Replay.**
-   `scripts/qs_replay.py` does these steps:
-   - It loads the recording with the Mneme `BaseExecutor`.
-   - It registers the plugin.
-   - It maps the memory of the recording at the same device addresses as in the recording.
-   - It JIT-compiles the IR of the recording with the pipeline `demote-fp,default<O3>`.
-   - It launches the kernel one time.
-   - It saves the device memory after the launch to `replay/run0.npz`.
-     This includes every buffer of the recording and every device global of the recording.
+2. **Replay and compare.**
+   `scripts/qs_replay.py` registers DemoteFP with Mneme's `BaseExecutor` and runs a custom `FluxStage`.
+   The stage builds the recorded kernel with `demote-fp,default<O3>` and launches it from the recorded prologue.
+   It compares the named scalar-flux arrays against the FP64 epilogue and prints the relative L2 error.
+   `run-all.sh` saves this number in `compare.txt`.
+   The replay tallies go to `replay/run0.npz`.
 
-   The `replay/` directory also holds the demoted IR, `kernel.opt.ll`.
-3. **Compare.**
-   `scripts/qs_compare.py` compares the output of the replay with the FP64 output of the recording.
-   The script prints the relative L2 error of the scalar flux.
+### Named scalar flux
+
+Each Quicksilver task stores the energy groups of consecutive cells in one contiguous allocation.
+After tally initialization, the patch calls `mneme::name` on a two-dimensional
+`mneme::MDSpan` with shape `(cells, energy groups)`.
+Names follow `scalar_flux.<domain>.<task>` with zero-based indices.
+To try two tasks per domain, append `-F 2 -C 2 -B 2` to `QSARGS` in `env.sh`.
+Keep the tally counts aligned because Quicksilver uses the flux replication count when summing cell tallies.
+
+For example, inside the replay stage you can inspect the first task in domain 0.
+
+```python
+name = "scalar_flux.0.0"
+expected = experiment.recording.epilogue[name]
+result = kernel.launch(1)
+actual = result.memory[name]
+```
+
+The stage opens `experiment.recording.epilogue.arrays` once for all tasks.
+It reads each named NumPy array from live replay memory before the next launch overwrites it.
+Each `run<i>.npz` contains only these arrays under their original names.
+The comparison checks that names and shapes agree and computes one error across all cells, groups, tasks and domains.
+
+```
+error = ||flux_replay - flux_recorded||_2 / ||flux_recorded||_2
+```
+
+To compare a saved result again or run an FP64 control with two launches, use the same recording.
+
+```bash
+source env.sh
+DB=$(grep -l CycleTrackingKernel run-rec/db/*.json)
+python scripts/qs_compare.py --record-db "$DB" --image replay/run0.npz
+python scripts/qs_replay.py --record-db "$DB" --out build/fp64 --pipeline 'default<O3>' --repeats 2
+```
 
 ### The demotion
 
@@ -95,42 +123,11 @@ The plugin runs before the O3 pipeline of Proteus.
 The replay must use the serial code generation of Proteus (`PROTEUS_CODEGEN=serial` in `env.sh`).
 This is the path that runs pass plugins.
 
-### The comparison
+Run the comparison tests without a GPU using `python -m unittest discover -s scripts` after sourcing `env.sh`.
 
-For simplicity, `qs_compare.py` compares the scalar-flux tally, which is the main result of QS.
-The script follows the pointers from the `MonteCarlo` kernel argument to find the scalar flux of all domains.
-Then it calculates the relative L2 error:
-
-```
-error = ||flux_replay - flux_recorded||_2 / ||flux_recorded||_2
-```
-
-This number is a simple summary of the difference.
-
-### Other applications
-
-`qs_replay.py` works for a recording of any one kernel; only `qs_compare.py` and `layout/` are specific to QS.
-If a recorded device global is not in the replay module (for example, IMP's `python_warning_printed`), the replay prints a warning and skips it.
-
-`tests/globals/run.sh` checks this on a small kernel with device globals and prints `PASS` or `FAIL`.
-It needs a GPU and the build from `setup.sh`.
-
-## Mneme Python API gaps
-
-Mneme works but doesn't play perfectly with this replay pattern out of the box.
-The following pain points can be smoothed over with some infrastructure work,
-but hopefully what we have here is enough to get off the ground.
-
-- The API cannot read device memory after a launch.
-  Thus, the script copies each buffer of the recording back with `hipMemcpy`.
-  It calls `hipMemcpy` through `ctypes` on `libamdhip64`, which is the HIP library that Mneme loaded.
-- The API does not give the device addresses of the globals in the replay module.
-  Thus, the script gets the address of each global with `hipModuleGetGlobal`.
-  It passes the `hipModule_t` handle that `DeviceModule` wraps.
-- `MemStateRef` is opaque.
-  `MemBufferRef` does not give access to its bytes.
-- The API has no single public call that builds and launches a recording with a custom pipeline.
-  Thus, the script itself does the same build steps as `BaseExecutor` (`jit.optimize`, `jit.codegen_object`).
+For other kernels, pass `--verify` to `scripts/qs_replay.py` to run Mneme's exact verification once.
+This checks the recorded buffers and available device globals and skips scalar-flux extraction and NPZ export.
+Run `tests/globals/run.sh` on a GPU to verify that Mneme loads `g_count` and `g_coeffs` and skips only `g_unused`.
 
 ## Contents
 
@@ -138,12 +135,10 @@ but hopefully what we have here is enough to get off the ground.
 |---|---|
 | `env.sh` | The modules, the paths, the settings for Proteus, and the QS arguments (`QSARGS`). |
 | `setup.sh` | Clones the sources, creates the venv, and runs the build scripts. |
-| `build-mneme.sh`, `build-qs.sh`, `layout/build.sh` | The scripts for the individual builds. |
+| `build-mneme.sh`, `build-qs.sh` | The scripts for the individual builds. |
 | `run-all.sh` | Records, replays and compares. |
-| `scripts/qs_replay.py` | Replays one instance from the recording with a pipeline and pass plugins. Saves the memory after the launch. |
-| `scripts/qs_compare.py` | Finds the scalar flux in the memory images and prints its relative L2 error. |
-| `scripts/mneme_snapshot.py` | A reader for Mneme snapshot files, in pure Python. Both scripts use it. |
-| `tests/globals/` | A test of `qs_replay.py` on a recording with device globals (`run.sh`, `globals.hip`, `check.py`). |
-| `layout/layout.cc` | Prints the QS struct offsets that `qs_compare.py` uses, as `layout.json`. |
+| `scalar-flux.patch` | Names scalar-flux arrays in Quicksilver. |
+| `scripts/qs_replay.py` | Runs the Mneme replay stage and saves the named tallies. |
+| `scripts/qs_compare.py` | Computes relative L2 error and supports offline comparison. |
 
 The scripts generate these items: `src/`, `venv/`, `build/`, `install/`, `qs/`, `run-rec/`, `replay/`, `compare.txt`, and the logs.

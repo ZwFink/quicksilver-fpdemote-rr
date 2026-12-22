@@ -1,76 +1,53 @@
-"""Print one number: the relative L2 error of the Quicksilver scalar-flux tally after a
-replay, against the recorded FP64 output.
-
-    error = ||flux_replay - flux_recorded||_2 / ||flux_recorded||_2
-
-The flux is collected over all domains and tasks. The script finds it in the memory images
-by following pointers from the kernel's MonteCarlo* argument, with the struct offsets that
-layout/layout.cc prints.
-
-Usage:
-  python qs_compare.py --record-db run-rec/db/X.json --layout layout/layout.json \
-      --image replay/run0.npz
-"""
+"""Compare named Quicksilver scalar-flux arrays with a recorded FP64 epilogue."""
 
 import argparse
-import json
-import os
-import struct
-import sys
 
 import numpy as np
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from mneme_snapshot import MemoryImage, load_image, read_snapshot  # noqa: E402
+
+def scalar_flux(arrays):
+    """Copy only the named tallies, retaining their cell and energy-group axes."""
+    flux = {name: arrays[name] for name in arrays if name.startswith("scalar_flux.")}
+    if not flux:
+        raise ValueError("No named scalar flux found. Re-record with annotated Quicksilver.")
+    return flux
 
 
-def qs_vector(img: MemoryImage, L: dict, addr: int):
-    data = img.u64(addr + L["qs_vector<int>::_data"])
-    size = img.i32(addr + L["qs_vector<int>::_size"])
-    return data, size
+def relative_l2(recorded, replay):
+    if recorded.keys() != replay.keys():
+        raise ValueError(f"Scalar flux names differ: {recorded.keys() ^ replay.keys()}")
 
-
-def scalar_flux(img: MemoryImage, mc: int, L: dict) -> np.ndarray:
-    tallies = img.u64(mc + L["MonteCarlo::_tallies"])
-    domains, num_domains = qs_vector(img, L, tallies + L["Tallies::_scalarFluxDomain"])
-    parts = []
-    for d in range(num_domains):
-        domain = domains + d * L["sizeof(ScalarFluxDomain)"]
-        tasks, num_tasks = qs_vector(img, L, domain + L["ScalarFluxDomain::_task"])
-        for t in range(num_tasks):
-            storage = tasks + t * L["sizeof(ScalarFluxTask)"] + L["ScalarFluxTask::_scalarFluxCellStorage"]
-            data = img.u64(storage + L["BulkStorage<double>::_bulkStorage"])
-            size = img.i32(storage + L["BulkStorage<double>::_size"])
-            parts.append(img.array(data, np.float64, size))
-    return np.concatenate(parts)
+    # Accumulate over all domains and tasks, weighting each element equally.
+    squared_error = squared_norm = 0.0
+    for name, ref in recorded.items():
+        actual = replay[name]
+        if actual.shape != ref.shape:
+            raise ValueError(f"{name} shape differs: recorded {ref.shape}, replay {actual.shape}")
+        squared_error += np.sum((actual - ref) ** 2)
+        squared_norm += np.sum(ref ** 2)
+    if squared_norm == 0:
+        raise ValueError("Recorded scalar flux is all zero")
+    return float(np.sqrt(squared_error / squared_norm))
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    from mneme.recorded_execution import RecordedExecution
+
+    p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--record-db", required=True)
-    p.add_argument("--layout", required=True)
-    p.add_argument("--image", required=True, help="memory image after the replay (.npz)")
+    p.add_argument("--record-id")
+    p.add_argument("--image", required=True, help="named replay tallies (.npz)")
     a = p.parse_args()
 
-    L = json.load(open(a.layout))
-    insts = json.load(open(a.record_db))["instances"]
-    if len(insts) != 1:
-        raise SystemExit(f"expected one recorded instance, found {len(insts)}")
-    inst = next(iter(insts.values()))
-    base = os.path.dirname(os.path.abspath(a.record_db))
-    prologue = read_snapshot(os.path.join(base, inst["Prologue"]))
-    recorded = read_snapshot(os.path.join(base, inst["Epilogue"]), base=prologue)
-    replay = load_image(a.image)
-
-    mc = struct.unpack("<Q", prologue.args[0])[0]
-    ref = scalar_flux(recorded, mc, L)
-    cand = scalar_flux(replay, mc, L)
-    if ref.shape != cand.shape:
-        raise SystemExit(f"scalar flux size differs: recorded {ref.size}, replay {cand.size}")
-    ref_norm = np.linalg.norm(ref)
-    if ref_norm == 0:
-        raise SystemExit("recorded scalar flux is all zero")
-    print(f"scalar flux relative L2 error: {np.linalg.norm(cand - ref) / ref_norm:.3e}")
+    records = RecordedExecution.from_json(a.record_db)
+    if a.record_id is None and len(records) != 1:
+        p.error("specify --record-id when the database has multiple instances")
+    recording = records[a.record_id] if a.record_id is not None else next(iter(records.values()))
+    with recording.epilogue.arrays as arrays:
+        recorded = scalar_flux(arrays)
+    with np.load(a.image) as arrays:
+        error = relative_l2(recorded, scalar_flux(arrays))
+    print(f"scalar flux relative L2 error: {error:.3e}")
 
 
 if __name__ == "__main__":

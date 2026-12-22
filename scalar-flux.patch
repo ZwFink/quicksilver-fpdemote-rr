@@ -1,0 +1,31 @@
+--- Tallies.cc
++++ Tallies.cc
+@@ -6,6 +6,8 @@
+ #include "Globals.hh"
+ #include "MC_Fast_Timer.hh"
+
++#include <mneme/MnemeAnnotation.hpp>
++#include <string>
+ #include <vector>
+ using std::vector;
+
+@@ -234,5 +236,19 @@
+                                                          _num_flux_replications));
+         }
+         _scalarFluxDomain.Close();
++
++        // ScalarFluxTask packs consecutive cells into one allocation, group first.
++        for (int d = 0; d < _scalarFluxDomain.size(); ++d)
++        {
++            auto& tasks = _scalarFluxDomain[d]._task;
++            for (int t = 0; t < tasks.size(); ++t)
++            {
++                auto& cells = tasks[t]._cell;
++                if (cells.size() == 0 || cells[0].size() == 0)
++                    continue;
++                mneme::name(mneme::MDSpan(cells[0]._group, cells.size(), cells[0].size()),
++                            "scalar_flux." + std::to_string(d) + "." + std::to_string(t));
++            }
++        }
+     }
+ }

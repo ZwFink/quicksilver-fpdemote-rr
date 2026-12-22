@@ -10,7 +10,4 @@
 *.log
 *.bak
 __pycache__/
-/layout/layout
-/layout/layout.o
-/layout/layout.json
 /tests/globals/out/

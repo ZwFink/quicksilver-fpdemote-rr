@@ -13,6 +13,4 @@ rm -rf run-rec replay && mkdir -p run-rec
 DB=$(grep -l CycleTrackingKernel run-rec/db/*.json)
 
 python scripts/qs_replay.py --record-db "$DB" --out replay --repeats 1 \
-  --pass-plugin "$DEMOTE_PLUGIN" --pipeline 'demote-fp,default<O3>' > replay.log 2>&1
-python scripts/qs_compare.py --record-db "$DB" --layout layout/layout.json \
-  --image replay/run0.npz | tee compare.txt
+  --pass-plugin "$DEMOTE_PLUGIN" --pipeline 'demote-fp,default<O3>' 2> replay.log | tee compare.txt
