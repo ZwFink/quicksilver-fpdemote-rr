@@ -32,7 +32,7 @@ You can do this from any directory.
 
 | Repository | Branch | Commit at the date of this README |
 |---|---|---|
-| [LLNL/Mneme](https://github.com/LLNL/Mneme) | `skip-missing-replay-globals` | 9b52df89 (rebased branch) |
+| [LLNL/Mneme](https://github.com/LLNL/Mneme) | `develop` | f9ccd69c |
 | [LLNL/Quicksilver](https://github.com/LLNL/Quicksilver) | `master` | eb68bb8 (annotated at build time) |
 | [ZwFink/fpdemote](https://github.com/ZwFink/fpdemote) | `main` | ec1ae16 |
 
@@ -69,7 +69,7 @@ Then run `setup.sh` in the new location.
    The stage builds the recorded kernel with `demote-fp,default<O3>` and launches it from the recorded prologue.
    It compares the named scalar-flux arrays against the FP64 epilogue and prints the relative L2 error.
    `run-all.sh` saves this number in `compare.txt`.
-   The optimized IR goes to `replay/kernel.opt.ll` and the replay tallies go to `replay/run0.npz`.
+   The replay tallies go to `replay/run0.npz`.
 
 ### Named scalar flux
 
@@ -127,7 +127,7 @@ Run the comparison tests without a GPU using `python -m unittest discover -s scr
 
 For other kernels, pass `--verify` to `scripts/qs_replay.py` to run Mneme's exact verification once.
 This checks the recorded buffers and available device globals and skips scalar-flux extraction and NPZ export.
-Run `tests/globals/run.sh` on a GPU to test a kernel with two used globals and one absent from the replay module.
+Run `tests/globals/run.sh` on a GPU to verify that Mneme loads `g_count` and `g_coeffs` and skips only `g_unused`.
 
 ## Contents
 

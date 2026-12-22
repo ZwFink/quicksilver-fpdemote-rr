@@ -82,7 +82,6 @@ def main():
         outcome = ex.execute(config, root_ir)
         if outcome.exception:
             raise outcome.exception
-        (out / "kernel.opt.ll").write_text(str(outcome.last_artifact.ir_module))
 
     result = outcome.result.stages[stage.kind].result
     if a.verify:
