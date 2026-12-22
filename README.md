@@ -1,5 +1,7 @@
 # Quicksilver: FP64 record, replay with FP32 demotion
 
+See the [hands-on tutorial](TUTORIAL.md) to trace one launch from C++ storage to a relative L2 error and adapt the workflow to another application.
+
 This demo uses Mneme to record the Quicksilver `CycleTrackingKernel` in full FP64.
 Then the demo uses the Mneme Python API to replay the recording with the
 [DemoteFP](https://github.com/ZwFink/fpdemote) pass plugin.
