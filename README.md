@@ -5,7 +5,12 @@ Then the demo uses the Mneme Python API to replay the recording with the
 [DemoteFP](https://github.com/ZwFink/fpdemote) pass plugin.
 This plugin computes each `double` operation in `float`.
 Then the demo compares the output of the replay with the FP64 output of the recording.
-The result is one number: the relative L2 error of the scalar flux.
+The demo plots the relative L2 error of the scalar flux for every recorded launch.
+The first launch of each cycle starts with zero scalar flux.
+Later launches in the same cycle start with the previous replay's scalar flux.
+Quicksilver carries surviving particles between cycles, but replay restores particle state and all other inputs except flux from the FP64 recording at every launch.
+The trajectory therefore measures how tally error accumulates given the recorded FP64 particles.
+A full reduced-precision simulation could also change the particle population and future launch sequence.
 
 The purpose of the demo is to show that you can use the recording of a kernel as a harness for experiments on precision.
 You do not have to build the application again or run it again.
@@ -32,11 +37,11 @@ You can do this from any directory.
 
 | Repository | Branch | Commit at the date of this README |
 |---|---|---|
-| [LLNL/Mneme](https://github.com/LLNL/Mneme) | `develop` | f9ccd69c |
+| [LLNL/Mneme](https://github.com/LLNL/Mneme) | [`feature/writable-replay-inputs`](https://github.com/LLNL/Mneme/tree/feature/writable-replay-inputs) | 0b19f8e |
 | [LLNL/Quicksilver](https://github.com/LLNL/Quicksilver) | `master` | eb68bb8 (annotated at build time) |
 | [ZwFink/fpdemote](https://github.com/ZwFink/fpdemote) | `main` | ec1ae16 |
 
-Then `setup.sh` creates a Python venv (`numpy`, `PyYAML`, `optuna`, `scipy`) in `venv/`.
+Then `setup.sh` creates a Python venv (`numpy`, `PyYAML`, `optuna`, `scipy`, `plotnine`) in `venv/`.
 Then it builds these items:
 
 - The DemoteFP plugin, into `build/fpdemote/libDemoteFP.so`.
@@ -50,7 +55,9 @@ Then it builds these items:
   It applies `scalar-flux.patch` to a build copy of `Tallies.cc` in `qs/`.
   The checkout in `src/quicksilver/` stays clean.
 
-Running `setup.sh` again updates each clone to the latest commit of its branch and rebuilds the demo.
+The Mneme branch provides writable NumPy inputs for accumulated replay.
+Rerun `setup.sh` to rebuild both the native library and Python bindings before using accumulated replay.
+Rerunning `setup.sh` also updates all three source checkouts to the latest commits on the listed branches.
 Create a new recording with the annotated executable.
 Older recordings lack the scalar-flux names.
 
@@ -62,14 +69,35 @@ Then run `setup.sh` in the new location.
 ## What `run-all.sh` does
 
 1. **Record.**
-   `run-all.sh` runs `mneme record -rdb db -mr 1 -- ../qs/qs -n 20000 -X 8 -Y 8 -Z 8 -x 8 -y 8 -z 8 -N 1` in `run-rec/`.
-   This command records the first `CycleTrackingKernel` launch of cycle 0 (grid 16, block 128, 2000 particles), in FP64.
+   `run-all.sh` runs one FP64 cycle (`-N 1`) with 20,000 particles and the default batch settings.
+   To record two cycles, change `-N 1` to `-N 2` in `QSARGS` in `env.sh` before running the demo.
+   It generates `run-rec/tracking.yaml` to select only `CycleTrackingKernel`.
+   It sets both `max_records` and `max_records_per_instance` to the largest unsigned 64-bit integer so every launch is captured, including repeated configurations.
 2. **Replay and compare.**
-   `scripts/qs_replay.py` registers DemoteFP with Mneme's `BaseExecutor` and runs a custom `FluxStage`.
-   The stage builds the recorded kernel with `demote-fp,default<O3>` and launches it from the recorded prologue.
-   It compares the named scalar-flux arrays against the FP64 epilogue and prints the relative L2 error.
-   `run-all.sh` saves this number in `compare.txt`.
-   The replay tallies go to `replay/run0.npz`.
+   By default, `scripts/qs_replay.py` replays every instance and checks that the database contains exactly one recording for each `LaunchIndex` from 1 through Mneme's `TotalLaunches`.
+   It rejects incomplete recordings before replay and processes complete recordings in launch order.
+   For each recording, `FluxStage` builds the kernel with `demote-fp,default<O3>`, restores the prologue and compares the resulting flux with the matching FP64 epilogue.
+   The replay tallies go to `replay/launch<index>/run0.npz`.
+   Quicksilver clears scalar flux in `Tallies::CycleFinalize`.
+   Replay infers a new cycle when **all** recorded input flux arrays are zero and skips the carry for every repeat of that launch.
+   Otherwise, it loads the previous launch's arrays and assigns them by name through `kernel.inputs`.
+   Each repeat carries its own `run<i>.npz` forward.
+   The original snapshots and reference epilogues remain unchanged.
+   Add `--independent` to restore FP64 flux at each launch for comparison.
+3. **Inspect the trajectory.**
+   Open `replay/trajectory.png` or `replay/trajectory.pdf`.
+   The tab-separated `compare.txt` contains the launch index, Mneme record ID, zero-based repeat number, relative L2 error and zero-based cycle number.
+   Launch numbers continue across cycles, and the plot draws a separate line for each cycle and repeat.
+   Run `python scripts/plot-flux-error.py` to regenerate both plots from this table.
+   The denominator is the full recorded flux norm at each launch, so changes in this norm also affect the curve.
+
+### Disk usage
+
+`run-all.sh` reports disk usage with `du` after plotting.
+In a one-cycle run with the default arguments, Mneme captured 19 launches.
+The recording files totaled 182.2 MiB, including 178.9 MiB of prologues.
+Replay arrays and plots added 17.3 MiB.
+Storage varies with the number of launches and the memory captured at each launch.
 
 ### Named scalar flux
 
@@ -80,11 +108,13 @@ Names follow `scalar_flux.<domain>.<task>` with zero-based indices.
 To try two tasks per domain, append `-F 2 -C 2 -B 2` to `QSARGS` in `env.sh`.
 Keep the tally counts aligned because Quicksilver uses the flux replication count when summing cell tallies.
 
-For example, inside the replay stage you can inspect the first task in domain 0.
+For example, to carry one task forward, assign its previous NumPy output before launch.
+The shape and dtype must match. Reading `kernel.inputs[name]` returns a copy, so assign edits back explicitly.
 
 ```python
 name = "scalar_flux.0.0"
 expected = experiment.recording.epilogue[name]
+kernel.inputs[name] = previous_flux[name]
 result = kernel.launch(1)
 actual = result.memory[name]
 ```
@@ -98,12 +128,15 @@ The comparison checks that names and shapes agree and computes one error across 
 error = ||flux_replay - flux_recorded||_2 / ||flux_recorded||_2
 ```
 
-To compare a saved result again or run an FP64 control with two launches, use the same recording.
+To check the first saved result, select its record ID from the table.
+To replay a single launch from its recorded inputs, pass `--record-id <id>`.
+For an FP64 control across all launches, use `--repeats 2` to replay each input twice.
 
 ```bash
 source env.sh
 DB=$(grep -l CycleTrackingKernel run-rec/db/*.json)
-python scripts/qs_compare.py --record-db "$DB" --image replay/run0.npz
+RID=$(awk 'NR == 2 {print $2}' compare.txt)
+python scripts/qs_compare.py --record-db "$DB" --record-id "$RID" --image replay/launch1/run0.npz
 python scripts/qs_replay.py --record-db "$DB" --out build/fp64 --pipeline 'default<O3>' --repeats 2
 ```
 
@@ -139,6 +172,7 @@ Run `tests/globals/run.sh` on a GPU to verify that Mneme loads `g_count` and `g_
 | `run-all.sh` | Records, replays and compares. |
 | `scalar-flux.patch` | Names scalar-flux arrays in Quicksilver. |
 | `scripts/qs_replay.py` | Runs the Mneme replay stage and saves the named tallies. |
+| `scripts/plot-flux-error.py` | Plots relative L2 error by launch. |
 | `scripts/qs_compare.py` | Computes relative L2 error and supports offline comparison. |
 
 The scripts generate these items: `src/`, `venv/`, `build/`, `install/`, `qs/`, `run-rec/`, `replay/`, `compare.txt`, and the logs.

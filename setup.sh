@@ -15,7 +15,7 @@ clone() {  # clone <repo> <branch> <dir>; an existing clone is moved to the bran
     git clone --quiet --branch "$2" "$1" "$3"
   fi
 }
-clone https://github.com/LLNL/Mneme.git develop "$W/src/mneme"
+clone https://github.com/LLNL/Mneme.git feature/writable-replay-inputs "$W/src/mneme"
 clone https://github.com/LLNL/Quicksilver.git master "$W/src/quicksilver"
 clone https://github.com/ZwFink/fpdemote.git main "$W/src/fpdemote"
 
@@ -25,6 +25,7 @@ if [ ! -d "$W/venv" ]; then
   "$W/venv/bin/pip" install --quiet numpy "PyYAML>=6.0" "optuna>=4.4" scipy
   source "$W/venv/bin/activate"
 fi
+"$W/venv/bin/pip" install --quiet plotnine
 
 # DemoteFP must build against the LLVM that Proteus uses, which is ROCm's.
 cmake -S "$W/src/fpdemote" -B "$W/build/fpdemote" -DCMAKE_BUILD_TYPE=Release \
